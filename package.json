@@ -25,5 +25,10 @@
     "concurrently": "^8.2.2",
     "@playwright/test": "^1.40.0",
     "wait-on": "^7.2.0"
+  },
+  "overrides": {
+    "@mui/x-date-pickers": {
+      "date-fns": "^4.4.0"
+    }
   }
 }

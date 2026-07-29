@@ -1,136 +1,194 @@
-import React, { act } from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import React from 'react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { rest } from 'msw';
 import { setupServer } from 'msw/node';
 import App from '../App';
 
+const initialTasks = [
+  { id: 1, name: 'Earlier Task', due_date: '2027-01-01', created_at: '2023-01-01T00:00:00.000Z' },
+  { id: 2, name: 'Later Task', due_date: '2027-02-01', created_at: '2023-01-02T00:00:00.000Z' },
+  { id: 3, name: 'No Due Date Task', due_date: null, created_at: '2023-01-03T00:00:00.000Z' },
+];
+
+// In-memory task list backing the mock API, reset before each test
+let mockTasks;
+
 // Mock server to intercept API requests
 const server = setupServer(
-  // GET /api/items handler
-  rest.get('/api/items', (req, res, ctx) => {
-    return res(
-      ctx.status(200),
-      ctx.json([
-        { id: 1, name: 'Test Item 1', created_at: '2023-01-01T00:00:00.000Z' },
-        { id: 2, name: 'Test Item 2', created_at: '2023-01-02T00:00:00.000Z' },
-      ])
-    );
+  // GET /api/tasks handler
+  rest.get('/api/tasks', (req, res, ctx) => {
+    return res(ctx.status(200), ctx.json(mockTasks));
   }),
-  
-  // POST /api/items handler
-  rest.post('/api/items', (req, res, ctx) => {
-    const { name } = req.body;
-    
+
+  // POST /api/tasks handler
+  rest.post('/api/tasks', (req, res, ctx) => {
+    const { name, due_date: dueDate = null } = req.body;
+
     if (!name || name.trim() === '') {
       return res(
         ctx.status(400),
-        ctx.json({ error: 'Item name is required' })
+        ctx.json({ error: 'Task name is required' })
       );
     }
-    
-    return res(
-      ctx.status(201),
-      ctx.json({
-        id: 3,
-        name,
-        created_at: new Date().toISOString(),
-      })
-    );
+
+    const newTask = {
+      id: mockTasks.length ? Math.max(...mockTasks.map((task) => task.id)) + 1 : 1,
+      name,
+      due_date: dueDate,
+      created_at: new Date().toISOString(),
+    };
+    mockTasks = [...mockTasks, newTask];
+
+    return res(ctx.status(201), ctx.json(newTask));
+  }),
+
+  // PUT /api/tasks/:id handler
+  rest.put('/api/tasks/:id', (req, res, ctx) => {
+    const id = Number(req.params.id);
+    const existingTask = mockTasks.find((task) => task.id === id);
+
+    if (!existingTask) {
+      return res(ctx.status(404), ctx.json({ error: 'Task not found' }));
+    }
+
+    const updatedTask = {
+      ...existingTask,
+      name: req.body.name ?? existingTask.name,
+      due_date: req.body.due_date ?? existingTask.due_date,
+    };
+    mockTasks = mockTasks.map((task) => (task.id === id ? updatedTask : task));
+
+    return res(ctx.status(200), ctx.json(updatedTask));
+  }),
+
+  // DELETE /api/tasks/:id handler
+  rest.delete('/api/tasks/:id', (req, res, ctx) => {
+    const id = Number(req.params.id);
+    mockTasks = mockTasks.filter((task) => task.id !== id);
+    return res(ctx.status(200), ctx.json({ message: 'Task deleted successfully', id }));
   })
 );
 
 // Setup and teardown for the mock server
 beforeAll(() => server.listen());
+beforeEach(() => {
+  mockTasks = initialTasks.map((task) => ({ ...task }));
+});
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
 
 describe('App Component', () => {
   test('renders the header', async () => {
-    await act(async () => {
-      render(<App />);
-    });
-    expect(screen.getByText('React Frontend with Node Backend')).toBeInTheDocument();
-    expect(screen.getByText('Connected to in-memory database')).toBeInTheDocument();
+    render(<App />);
+    expect(screen.getByText('To Do App')).toBeInTheDocument();
+    expect(screen.getByText('Keep track of your tasks')).toBeInTheDocument();
   });
 
-  test('loads and displays items', async () => {
-    await act(async () => {
-      render(<App />);
-    });
-    
-    // Initially shows loading state
-    expect(screen.getByText('Loading data...')).toBeInTheDocument();
-    
-    // Wait for items to load
+  test('loads and displays tasks ordered by due date', async () => {
+    render(<App />);
+
     await waitFor(() => {
-      expect(screen.getByText('Test Item 1')).toBeInTheDocument();
-      expect(screen.getByText('Test Item 2')).toBeInTheDocument();
+      expect(screen.getByText('Earlier Task')).toBeInTheDocument();
     });
+
+    const listText = screen.getByRole('list').textContent;
+    expect(listText.indexOf('Earlier Task')).toBeLessThan(listText.indexOf('Later Task'));
+    expect(listText.indexOf('Later Task')).toBeLessThan(listText.indexOf('No Due Date Task'));
+    expect(screen.getByText('Due 2027-01-01')).toBeInTheDocument();
+    expect(screen.getByText('No due date')).toBeInTheDocument();
   });
 
-  test('adds a new item', async () => {
+  test('adds a new task', async () => {
     const user = userEvent.setup();
-    
-    await act(async () => {
-      render(<App />);
-    });
-    
-    // Wait for items to load
+
+    render(<App />);
+
     await waitFor(() => {
-      expect(screen.queryByText('Loading data...')).not.toBeInTheDocument();
+      expect(screen.getByText('Earlier Task')).toBeInTheDocument();
     });
-    
-    // Fill in the form and submit
-    const input = screen.getByPlaceholderText('Enter item name');
-    await act(async () => {
-      await user.type(input, 'New Test Item');
-    });
-    
-    const submitButton = screen.getByText('Add Item');
-    await act(async () => {
-      await user.click(submitButton);
-    });
-    
-    // Check that the new item appears
+
+    const input = screen.getByLabelText('Task name');
+    await user.type(input, 'New Test Task');
+
+    const submitButton = screen.getByRole('button', { name: 'Add Task' });
+    await user.click(submitButton);
+
     await waitFor(() => {
-      expect(screen.getByText('New Test Item')).toBeInTheDocument();
+      expect(screen.getByText('New Test Task')).toBeInTheDocument();
+    });
+  });
+
+  test('deletes a task', async () => {
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Earlier Task')).toBeInTheDocument();
+    });
+
+    const deleteButton = screen.getByRole('button', { name: 'Delete Earlier Task' });
+    await user.click(deleteButton);
+
+    await waitFor(() => {
+      expect(screen.queryByText('Earlier Task')).not.toBeInTheDocument();
+    });
+  });
+
+  test('edits a task name', async () => {
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Earlier Task')).toBeInTheDocument();
+    });
+
+    const editButton = screen.getByRole('button', { name: 'Edit Earlier Task' });
+    await user.click(editButton);
+
+    const dialog = await screen.findByRole('dialog');
+    const nameInput = within(dialog).getByLabelText('Task name');
+
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Updated Task Name');
+
+    const saveButton = within(dialog).getByRole('button', { name: 'Save' });
+    await user.click(saveButton);
+
+    await waitFor(() => {
+      expect(screen.getByText('Updated Task Name')).toBeInTheDocument();
     });
   });
 
   test('handles API error', async () => {
     // Override the default handler to simulate an error
     server.use(
-      rest.get('/api/items', (req, res, ctx) => {
+      rest.get('/api/tasks', (req, res, ctx) => {
         return res(ctx.status(500));
       })
     );
-    
-    await act(async () => {
-      render(<App />);
-    });
-    
-    // Wait for error message
+
+    render(<App />);
+
     await waitFor(() => {
-      expect(screen.getByText(/Failed to fetch data/)).toBeInTheDocument();
+      expect(screen.getByText(/Failed to fetch tasks/)).toBeInTheDocument();
     });
   });
 
-  test('shows empty state when no items', async () => {
+  test('shows empty state when no tasks', async () => {
     // Override the default handler to return empty array
     server.use(
-      rest.get('/api/items', (req, res, ctx) => {
+      rest.get('/api/tasks', (req, res, ctx) => {
         return res(ctx.status(200), ctx.json([]));
       })
     );
-    
-    await act(async () => {
-      render(<App />);
-    });
-    
-    // Wait for empty state message
+
+    render(<App />);
+
     await waitFor(() => {
-      expect(screen.getByText('No items found. Add some!')).toBeInTheDocument();
+      expect(screen.getByText('No tasks found. Add some!')).toBeInTheDocument();
     });
   });
 });
